@@ -74,7 +74,7 @@ def _weights(indices):
                 continue
             numerator = numerator * (0 - other) % _ORDER
             denominator = denominator * (index - other) % _ORDER
-        weights.append(numerator * denominator % _ORDER)
+        weights.append(numerator * _inv(denominator, _ORDER) % _ORDER)
     return weights
 
 
@@ -96,7 +96,7 @@ def keygen(seed, threshold, count):
         raise ValueError("invalid count")
     secret = int.from_bytes(_digest(b"ecdsa-secret|" + seed), "big") % (_ORDER - 1) + 1
     coefficients = [secret]
-    for degree in range(1, threshold + 1):
+    for degree in range(1, threshold):
         coefficients.append(
             int.from_bytes(
                 _digest(
@@ -119,7 +119,7 @@ def keygen(seed, threshold, count):
         "threshold": threshold,
         "count": count,
         "shares": shares,
-        "commitments": [_point_mul(value) for value in coefficients[1:]],
+        "commitments": [_point_mul(value) for value in coefficients],
         "public_key": _point_mul(secret),
     }
 
@@ -139,7 +139,7 @@ def verify_share(bundle, share):
         raise ValueError("invalid share")
     left = _point_mul(value)
     right = None
-    power = index
+    power = 1
     for commitment in commitments:
         right = _point_add(right, _point_mul(power, commitment))
         power = power * index % _ORDER
@@ -190,6 +190,8 @@ def commit_nonces(state):
             _digest(
                 b"ecdsa-nonce|"
                 + seed
+                + b"|"
+                + message
                 + index.to_bytes(2, "big")
             ),
             "big",
@@ -199,7 +201,7 @@ def commit_nonces(state):
     weights = _weights(state["signers"])
     nonce_point = None
     for weight, commitment in zip(weights, commitments):
-        nonce_point = _point_add(nonce_point, commitment)
+        nonce_point = _point_add(nonce_point, _point_mul(weight, commitment))
     committed = dict(state)
     committed["nonce_shares"] = nonce_shares
     committed["commitments"] = commitments
@@ -250,7 +252,11 @@ def finalize_signing(state):
     s = sum(item["value"] for item in partials) % _ORDER
     if s == 0:
         raise ValueError("nonce invalid")
+    if s > _ORDER // 2:
+        s = _ORDER - s
     signature = {"r": r, "s": s}
+    if not verify_signature(state["bundle"]["public_key"], state["message"], signature):
+        raise ValueError("signature invalid")
     signed = dict(state)
     signed["partials"] = partials
     signed["signature"] = signature
@@ -300,7 +306,7 @@ def encode_signature(signature):
         raise ValueError("invalid signature")
     if not (1 <= r < _ORDER) or not (1 <= s <= _ORDER // 2):
         raise ValueError("invalid signature")
-    return "sig1 r=%x s=%x" % (r, s)
+    return "sig1 r=%064x s=%064x" % (r, s)
 
 
 def decode_signature(text):
@@ -313,6 +319,6 @@ def decode_signature(text):
     signature = {"r": int(match.group(1), 16), "s": int(match.group(2), 16)}
     if not (1 <= signature["r"] < _ORDER):
         raise ValueError("invalid signature")
-    if not (1 <= signature["s"] < _ORDER):
+    if not (1 <= signature["s"] <= _ORDER // 2):
         raise ValueError("invalid signature")
     return signature
